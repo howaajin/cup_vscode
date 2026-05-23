@@ -1,6 +1,7 @@
 import path from 'path';
 import * as vscode from 'vscode';
 import * as fs from 'fs/promises';
+import * as fsSync from 'fs';
 import { spawn, exec } from 'child_process';
 import { promisify } from 'util';
 
@@ -14,6 +15,20 @@ interface CupTestEntry {
 }
 
 export function activate(context: vscode.ExtensionContext) {
+	const workspaceFolder = getWorkspaceFolder();
+	if (!workspaceFolder) { return; }
+
+	const buildC = path.join(workspaceFolder, 'build.c');
+	const exeName = process.platform === 'win32' ? 'cup.exe' : 'cup';
+	const exePath = path.join(workspaceFolder, exeName);
+
+	try {
+		fsSync.accessSync(buildC);
+		fsSync.accessSync(exePath);
+	} catch {
+		return;
+	}
+
 	const controller = vscode.tests.createTestController('cup-for-vscode-test-provider', 'Cup for VS Code Tests');
 	context.subscriptions.push(controller);
 
@@ -69,7 +84,7 @@ export function activate(context: vscode.ExtensionContext) {
 			config.cupRequestedDebugger = config.type;
 			config.type = "cup";
 
-			vscode.debug.startDebugging(vscode.workspace.workspaceFolders?.[0], config);
+			await vscode.debug.startDebugging(vscode.workspace.workspaceFolders?.[0], config);
 		}
 	}));
 }
@@ -96,9 +111,12 @@ async function reloadTestsFromExecutable(controller: vscode.TestController, mana
 			for (const t of testList) {
 				const uri = vscode.Uri.file(path.resolve(workspaceFolder, t.file));
 
-				const normalizedFile = path.normalize(t.file);
+				const normalizedFile = path.normalize(t.file).replace(/\\/g, '/');
 				const testId = `${normalizedFile}::${t.name}`;
 
+				if (newMapping.has(testId)) {
+					console.warn(`Duplicate test ID "${testId}" from ${exePath} and ${newMapping.get(testId)}`);
+				}
 				newMapping.set(testId, exePath);
 
 				const testItem = controller.createTestItem(testId, t.name, uri);
@@ -136,7 +154,7 @@ class CupDebugEntrypointManager {
 	public readonly onDidChangeEntries = this._onDidChangeEntries.event;
 
 	constructor(private context: vscode.ExtensionContext) {
-		this.initialize();
+		this.initialize().catch(err => console.error('Cup initialization failed:', err));
 	}
 
 	private async initialize() {
@@ -192,7 +210,8 @@ class CupDebugEntrypointManager {
 
 		try {
 			const { stdout } = await execAsync(`"${exePath}" -print_exe_entries`, { cwd: workspaceFolder });
-			this.rawEntries = JSON.parse(stdout);
+			const parsed = JSON.parse(stdout);
+			this.rawEntries = Array.isArray(parsed) ? parsed : [];
 		} catch (e) {
 			this.rawEntries = [];
 		}
@@ -305,7 +324,7 @@ async function runTests(
 		controller.items.forEach(item => collectTests(item, queue));
 	}
 
-	const concurrency = 4;
+	const concurrency = isDebug ? 1 : 4;
 	let debugStarted = false;
 
 	const runOne = async (test: vscode.TestItem) => {
@@ -390,8 +409,15 @@ async function runDebugSession(run: vscode.TestRun, test: vscode.TestItem, exePa
 	}
 
 	return new Promise<void>((resolve) => {
+		const timeout = setTimeout(() => {
+			trackerFactory.dispose();
+			run.errored(test, new vscode.TestMessage('Debug session timed out'));
+			resolve();
+		}, 30000);
+
 		const subscription = vscode.debug.onDidTerminateDebugSession((session) => {
 			if (session.name === debugConfig.name) {
+				clearTimeout(timeout);
 				subscription.dispose();
 				trackerFactory.dispose();
 
@@ -422,7 +448,9 @@ interface ProcessResult {
 
 function killProcessTree(child: import('child_process').ChildProcess) {
 	if (process.platform === 'win32') {
-		exec(`taskkill /F /T /PID ${child.pid}`, () => {});
+		exec(`taskkill /F /T /PID ${child.pid}`, (err) => {
+			if (err) console.error('Failed to kill process tree:', err.message);
+		});
 	} else {
 		child.kill('SIGKILL');
 	}
@@ -434,17 +462,27 @@ function spawnStreamAsync(command: string, args: string[], cwd: string, run: vsc
 		let outputBuffer = '';
 		let resolved = false;
 
-		const cleanup = () => {
+		const done = () => {
 			resolved = true;
 		};
 
+		let cancelListener: vscode.Disposable | undefined;
 		if (token.isCancellationRequested) {
 			killProcessTree(child);
 		} else {
-			token.onCancellationRequested(() => {
+			cancelListener = token.onCancellationRequested(() => {
 				killProcessTree(child);
 			});
 		}
+
+		const timeout = setTimeout(() => {
+			if (!resolved) {
+				killProcessTree(child);
+				cancelListener?.dispose();
+				done();
+				reject(new Error('Test process timed out'));
+			}
+		}, 120000);
 
 		child.stdout.on('data', data => {
 			const str = data.toString();
@@ -457,17 +495,17 @@ function spawnStreamAsync(command: string, args: string[], cwd: string, run: vsc
 			run.appendOutput(str.replace(/\r?\n/g, '\r\n'));
 		});
 		child.on('close', code => {
-			if (!resolved) { cleanup(); resolve({ exitCode: code ?? 1, output: outputBuffer }); }
+			if (!resolved) { cancelListener?.dispose(); clearTimeout(timeout); done(); resolve({ exitCode: code ?? 1, output: outputBuffer }); }
 		});
 		child.on('error', err => {
-			if (!resolved) { cleanup(); reject(err); }
+			if (!resolved) { cancelListener?.dispose(); clearTimeout(timeout); done(); reject(err); }
 		});
 	});
 }
 
 async function runBuildTask(cwd: string, run: vscode.TestRun, token: vscode.CancellationToken): Promise<boolean> {
 	if (token.isCancellationRequested) return false;
-	const buildCommand = process.platform === 'win32' ? 'cup.exe' : './cup';
+	const buildCommand = path.join(cwd, process.platform === 'win32' ? 'cup.exe' : 'cup');
 	try {
 		const result = await spawnStreamAsync(buildCommand, [], cwd, run, token);
 		return result.exitCode === 0;
