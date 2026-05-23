@@ -1,0 +1,58 @@
+{
+  "name": "cup-for-vscode",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/local/placeholder.git"
+  },
+  "displayName": "Cup for VS Code",
+  "description": "",
+  "version": "0.0.1",
+  "engines": {
+    "vscode": "^1.104.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "workspaceContains:build.c"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "cup.debug.selectEntry",
+        "title": "Select and Debug Entry",
+        "category": "Cup for VS Code"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "cup",
+        "label": "Cup Debug",
+        "languages": [
+          "c",
+          "cpp"
+        ]
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "pretest": "npm run compile && npm run lint",
+    "lint": "eslint src",
+    "test": "vscode-test"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.104.0",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "22.x",
+    "typescript-eslint": "^8.52.0",
+    "eslint": "^9.39.2",
+    "typescript": "^5.9.3",
+    "@vscode/test-cli": "^0.0.12",
+    "@vscode/test-electron": "^2.5.2"
+  }
+}
