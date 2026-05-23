@@ -1,23 +1,23 @@
 {
   "name": "cup-for-vscode",
-  "private": true,
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/local/placeholder.git"
-  },
   "displayName": "Cup for VS Code",
-  "description": "",
-  "version": "0.0.1",
+  "version": "1.0.0",
   "engines": {
     "vscode": "^1.104.0"
   },
+  "main": "./out/extension.js",
+  "publisher": "howaajin",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/howaajin/cup_vscode.git"
+  },
+  "description": "",
   "categories": [
-    "Other"
+    "Testing"
   ],
   "activationEvents": [
     "workspaceContains:build.c"
   ],
-  "main": "./out/extension.js",
   "contributes": {
     "commands": [
       {
