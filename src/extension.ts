@@ -14,6 +14,8 @@ interface CupTestEntry {
 	line: number;
 }
 
+const testItemCache = new Map<string, vscode.TestItem>();
+
 export function activate(context: vscode.ExtensionContext) {
 	const workspaceFolder = getWorkspaceFolder();
 	if (!workspaceFolder) { return; }
@@ -90,12 +92,13 @@ export function activate(context: vscode.ExtensionContext) {
 }
 
 async function reloadTestsFromExecutable(controller: vscode.TestController, manager: CupDebugEntrypointManager) {
-	controller.items.replace([]);
-	const newMapping = new Map<string, string>();
-
 	const testExes = manager.getTestExecutables();
 	const workspaceFolder = getWorkspaceFolder();
 	if (!workspaceFolder) return;
+
+	const newMapping = new Map<string, string>();
+	const newTestData = new Map<string, { name: string; file: string; line: number; group: string }>();
+	const groups = new Set<string>();
 
 	for (const exePath of testExes) {
 		try {
@@ -103,41 +106,71 @@ async function reloadTestsFromExecutable(controller: vscode.TestController, mana
 		} catch {
 			continue;
 		}
-
 		try {
 			const { stdout } = await execAsync(`"${exePath}" -print`, { cwd: workspaceFolder });
 			const testList: CupTestEntry[] = JSON.parse(stdout);
-
 			for (const t of testList) {
-				const uri = vscode.Uri.file(path.resolve(workspaceFolder, t.file));
-
 				const normalizedFile = path.normalize(t.file).replace(/\\/g, '/');
 				const testId = `${normalizedFile}::${t.name}`;
-
 				if (newMapping.has(testId)) {
 					console.warn(`Duplicate test ID "${testId}" from ${exePath} and ${newMapping.get(testId)}`);
 				}
 				newMapping.set(testId, exePath);
-
-				const testItem = controller.createTestItem(testId, t.name, uri);
-				testItem.range = new vscode.Range(Math.max(0, t.line - 1), 0, Math.max(0, t.line - 1), 0);
-
-				if (t.group) {
-					let groupItem = controller.items.get(t.group);
-					if (!groupItem) {
-						groupItem = controller.createTestItem(t.group, t.group);
-						groupItem.canResolveChildren = false;
-						controller.items.add(groupItem);
-					}
-					groupItem.children.add(testItem);
-				} else {
-					controller.items.add(testItem);
-				}
+				newTestData.set(testId, { name: t.name, file: t.file, line: t.line, group: t.group });
+				if (t.group) groups.add(t.group);
 			}
 		} catch (e) {
 			console.error(`Failed to load tests from ${exePath}:`, e);
 		}
 	}
+
+	const validIds = new Set([...newTestData.keys(), ...groups]);
+
+	// Remove stale top-level items and group children (incremental, no full clear)
+	const staleTop: vscode.TestItem[] = [];
+	controller.items.forEach(item => {
+		if (!validIds.has(item.id)) {
+			staleTop.push(item);
+		} else if (item.children.size > 0) {
+			const staleChildren: vscode.TestItem[] = [];
+			item.children.forEach(child => {
+				if (!validIds.has(child.id)) staleChildren.push(child);
+			});
+			for (const child of staleChildren) item.children.delete(child.id);
+		}
+	});
+	for (const item of staleTop) controller.items.delete(item.id);
+
+	// Create or reuse test items, update in-place
+	for (const [testId, data] of newTestData) {
+		const uri = vscode.Uri.file(path.resolve(workspaceFolder, data.file));
+		const range = new vscode.Range(Math.max(0, data.line - 1), 0, Math.max(0, data.line - 1), 0);
+
+		let item = testItemCache.get(testId);
+		if (!item) {
+			item = controller.createTestItem(testId, data.name, uri);
+			testItemCache.set(testId, item);
+		} else {
+			item.label = data.name;
+			item.range = range;
+		}
+
+		if (data.group) {
+			let groupItem = testItemCache.get(data.group);
+			if (!groupItem) {
+				groupItem = controller.createTestItem(data.group, data.group);
+				groupItem.canResolveChildren = false;
+				testItemCache.set(data.group, groupItem);
+				controller.items.add(groupItem);
+			}
+			if (!groupItem.children.get(testId)) {
+				groupItem.children.add(item);
+			}
+		} else if (!controller.items.get(testId)) {
+			controller.items.add(item);
+		}
+	}
+
 	manager.updateTestExeMapping(newMapping);
 }
 
@@ -208,14 +241,20 @@ class CupDebugEntrypointManager {
 		const exeName = process.platform === 'win32' ? 'cup.exe' : 'cup';
 		const exePath = path.join(workspaceFolder, exeName);
 
+		let parsed: vscode.DebugConfiguration[];
 		try {
 			const { stdout } = await execAsync(`"${exePath}" -print_exe_entries`, { cwd: workspaceFolder });
-			const parsed = JSON.parse(stdout);
-			this.rawEntries = Array.isArray(parsed) ? parsed : [];
+			parsed = JSON.parse(stdout);
+			if (!Array.isArray(parsed)) {
+				console.error('cup -print_exe_entries did not return an array, keeping old entries');
+				return;
+			}
 		} catch (e) {
-			this.rawEntries = [];
+			console.error('cup -print_exe_entries failed, keeping old entries:', e);
+			return;
 		}
 
+		this.rawEntries = parsed;
 		this.testExecutables.clear();
 		this.programDebuggerMap.clear();
 
