@@ -161,6 +161,8 @@ async function reloadTestsFromExecutable(controller: vscode.TestController, mana
 				groupItem = controller.createTestItem(data.group, data.group);
 				groupItem.canResolveChildren = false;
 				testItemCache.set(data.group, groupItem);
+			}
+			if (!controller.items.get(groupItem.id)) {
 				controller.items.add(groupItem);
 			}
 			if (!groupItem.children.get(testId)) {
