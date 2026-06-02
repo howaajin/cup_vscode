@@ -147,10 +147,11 @@ async function reloadTestsFromExecutable(controller: vscode.TestController, mana
 		const range = new vscode.Range(Math.max(0, data.line - 1), 0, Math.max(0, data.line - 1), 0);
 
 		let item = testItemCache.get(testId);
-		if (!item) {
-			item = controller.createTestItem(testId, data.name, uri);
-			testItemCache.set(testId, item);
-		} else {
+	if (!item) {
+		item = controller.createTestItem(testId, data.name, uri);
+		item.range = range;
+		testItemCache.set(testId, item);
+	} else {
 			item.label = data.name;
 			item.range = range;
 		}
